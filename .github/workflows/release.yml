@@ -1,0 +1,240 @@
+name: Release
+
+# Security hardening:
+# - Manual dispatch only (never trigger on pull_request / pull_request_target).
+# - Checks out private source repo via read-only Deploy Key (SOURCE_DEPLOY_KEY) with shallow clone.
+# - Suppresses verbose compiler/build logs to prevent leaking private file paths or internals in public Actions logs.
+# - Strips local paths & VCS metadata from Go binaries via GOFLAGS="-trimpath -buildvcs=false".
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.3.0)"
+        required: true
+      source_ref:
+        description: "Private source branch, tag, or commit SHA (defaults to main)"
+        required: false
+        default: "main"
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: "Optional custom release notes (defaults to matching section in public CHANGELOG.md)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    runs-on: macos-15
+    permissions:
+      contents: write
+
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: "auto"
+      GOFLAGS: "-trimpath -buildvcs=false"
+
+    steps:
+      - name: Validate Release Inputs
+        id: ver
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REF: ${{ inputs.source_ref }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG# }"
+          TAG="${TAG% }"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format (expected vX.Y.Z)."
+            exit 1
+          fi
+          REF="${INPUT_REF:-main}"
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "source_ref=${REF}" >> "$GITHUB_OUTPUT"
+          echo "Building release ${TAG} (version ${VER})"
+
+      - name: Checkout Public Distribution Repo
+        uses: actions/checkout@v4
+        with:
+          path: dist
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout Private Source
+        uses: actions/checkout@v4
+        with:
+          repository: jeanlyn/netflow-src
+          ref: ${{ steps.ver.outputs.source_ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: false
+
+      - name: Prepare Release Metadata & Public Notes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          GITHUB_REPO: ${{ github.repository }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+
+          ver = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["GITHUB_REPO"]
+          priv = os.environ.get("MYGO_UPDATER_PRIVATE_KEY", "").strip()
+          custom_notes = os.environ.get("CUSTOM_NOTES", "").strip()
+
+          # 1. Resolve public-safe release notes (never read private git history)
+          notes_body = ""
+          if custom_notes:
+              notes_body = custom_notes
+          elif os.path.exists("dist/CHANGELOG.md"):
+              with open("dist/CHANGELOG.md", "r", encoding="utf-8") as cf:
+                  cl_text = cf.read()
+              m = re.search(
+                  rf"^##\s+\[?v?{re.escape(ver)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  cl_text,
+                  re.MULTILINE | re.DOTALL,
+              )
+              if m:
+                  notes_body = m.group(1).strip()
+
+          if not notes_body:
+              notes_body = f"- NetFlow {tag} release."
+
+          os.makedirs("src/build", exist_ok=True)
+          with open("src/build/release-notes.md", "w", encoding="utf-8") as nf:
+              nf.write(f"## {ver}\n\n{notes_body}\n")
+
+          os.makedirs("release-meta", exist_ok=True)
+          release_body_path = os.path.abspath("release-meta/release-body.md")
+          with open(release_body_path, "w", encoding="utf-8") as bf:
+              bf.write(f"## NetFlow {tag}\n\n")
+              bf.write(notes_body + "\n\n")
+              bf.write(
+                  "### Downloads / 下载包\n"
+                  "- **macOS Apple Silicon (M1–M4)**: `netflow-*-arm64.dmg` / `NetFlow-*-macos-arm64.app.zip`\n"
+                  "- **macOS Intel (x86_64)**: `netflow-*-amd64.dmg` / `NetFlow-*-macos-amd64.app.zip`\n"
+                  "- Checksums: `SHA256SUMS.txt`\n\n"
+                  "### macOS Gatekeeper Note / 首次打开说明\n"
+                  "If macOS shows *\"Apple could not verify 'NetFlow' is free of malware\"*, "
+                  "drag `NetFlow.app` to `/Applications` and run:\n"
+                  "```bash\nxattr -cr /Applications/NetFlow.app\n```\n"
+                  "Or open **System Settings → Privacy & Security** (**系统设置 → 隐私与安全性**) "
+                  "and click **Open Anyway** (**仍要打开**).\n"
+              )
+
+          # 2. Sync mygo.json with release version, public repo, and updater public key
+          mygo_path = "src/mygo.json"
+          with open(mygo_path, "r", encoding="utf-8") as f:
+              cfg = json.load(f)
+
+          cfg["version"] = ver
+          updates = cfg.setdefault("updates", {})
+          updates["github"] = repo
+          updates["changelog"] = "build/release-notes.md"
+
+          if priv:
+              raw = base64.b64decode(priv)
+              if len(raw) != 64:
+                  raise SystemExit("Invalid MYGO_UPDATER_PRIVATE_KEY length (expected 64 bytes)")
+              updates["publicKey"] = base64.b64encode(raw[32:]).decode("ascii")
+
+          with open(mygo_path, "w", encoding="utf-8") as f:
+              json.dump(cfg, f, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Build Native macOS Packages (Apple Silicon + Intel)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          (
+            cd src
+            if [ ! -f resources/icon.png ]; then
+              go run ./scripts/genicon >/tmp/build.log 2>&1 || {
+                echo "::error::Icon generation failed (log suppressed to protect private source)."
+                exit 1
+              }
+            fi
+            go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.15 build \
+              -platform darwin/arm64,darwin/amd64 \
+              -version "${RELEASE_VERSION}" . >/tmp/build.log 2>&1 || {
+                echo "::error::Build failed (compiler output suppressed to protect private source; please verify locally)."
+                exit 1
+              }
+          )
+
+          # Copy only final distributable artifacts (.dmg, .tar.gz, update manifests, delta patches)
+          while IFS= read -r -d '' f; do
+            cp "$f" "release-assets/$(basename "$f")"
+          done < <(find src/build -maxdepth 4 -type f \( \
+            -name '*.dmg' -o -name '*.tar.gz' -o \
+            -name 'update-*.json' -o -name '*.delta' \
+          \) ! -path '*.app/*' -print0)
+
+          # Package each .app bundle as a clean macOS zip preserving resource forks & signatures
+          for arch in arm64 amd64; do
+            appdir="src/build/darwin-${arch}/NetFlow.app"
+            if [ -d "$appdir" ]; then
+              zipname="NetFlow-${RELEASE_TAG}-macos-${arch}.app.zip"
+              (cd "$(dirname "$appdir")" && ditto -c -k --sequesterRsrc --keepParent "$(basename "$appdir")" "${GITHUB_WORKSPACE}/release-assets/${zipname}")
+            fi
+          done
+
+          # Generate SHA-256 checksums for all release assets
+          (
+            cd release-assets
+            shasum -a 256 * > SHA256SUMS.txt
+          )
+
+          echo "Built assets:"
+          ls -1 release-assets/
+
+      - name: Scrub Private Source & Build Logs
+        if: always()
+        shell: bash
+        run: |
+          rm -rf src /tmp/build.log
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          target_commitish: main
+          name: NetFlow ${{ steps.ver.outputs.tag }}
+          prerelease: ${{ inputs.prerelease }}
+          body_path: release-meta/release-body.md
+          files: release-assets/*
