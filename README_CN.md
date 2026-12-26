@@ -1,11 +1,11 @@
-# NetFlow — macOS 原生网络安全与流量监控客户端
+# NetFlow — 跨平台原生网络安全与流量监控客户端
 
 <p align="center">
   <img src="resources/icon.png" alt="NetFlow Icon" width="96" height="96" />
 </p>
 
 <p align="center">
-  <strong>轻量级、Metal GPU 加速的原生 macOS 网络流量与安全监控软件</strong><br/>
+  <strong>轻量级、GPU 加速的原生网络流量与安全监控软件（支持 macOS / Windows / Linux）</strong><br/>
   原生 UI 渲染，无 Electron，无 WebView。
 </p>
 
@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/jeanlyn/netflow/releases"><img src="https://img.shields.io/github/v/release/jeanlyn/netflow?style=flat-square&color=0284c7" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon%20%7C%20Intel)-06b6d4?style=flat-square" alt="macOS" />
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-06b6d4?style=flat-square" alt="跨平台" />
   <img src="https://img.shields.io/badge/UI-EN%20%7C%20%E4%B8%AD%E6%96%87-7c3aed?style=flat-square" alt="中英双语" />
 </p>
 
@@ -79,12 +79,13 @@
 
 ---
 
-## 下载与安装（macOS）
+## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/jeanlyn/netflow/releases) 下载对应架构的安装包：
+前往 [**GitHub Releases**](https://github.com/jeanlyn/netflow/releases) 下载对应系统的安装包：
 
-- **Apple Silicon（M1 / M2 / M3 / M4）**：`netflow-<version>-arm64.dmg`（或 `NetFlow-v<version>-macos-arm64.app.zip`）
-- **Intel Mac（x86_64）**：`netflow-<version>-amd64.dmg`（或 `NetFlow-v<version>-macos-amd64.app.zip`）
+- **macOS（Apple Silicon / Intel）**：`netflow-<version>-arm64.dmg` / `netflow-<version>-amd64.dmg`（或 `NetFlow-v<version>-macos-*.app.zip`）
+- **Windows（x64 / ARM64）**：`netflow-setup-<version>-amd64.exe` / `netflow-setup-<version>-arm64.exe`（安装版）或 `NetFlow-v<version>-windows-*-portable.zip`（便携版）
+- **Linux（amd64 / arm64）**：`.deb`（Debian/Ubuntu）、`.rpm`（Fedora/RHEL）或 `netflow-<version>-linux-*.tar.gz`（含 `install.sh`）
 
 所有构建产物均附带 `SHA256SUMS.txt` 校验文件。
 

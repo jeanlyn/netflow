@@ -1,12 +1,12 @@
-# NetFlow — Native macOS Network Security & Traffic Monitor
+# NetFlow — Native Network Security & Traffic Monitor
 
 <p align="center">
   <img src="resources/icon.png" alt="NetFlow Icon" width="96" height="96" />
 </p>
 
 <p align="center">
-  <strong>A lightweight, GPU-accelerated, native macOS network traffic &amp; security monitor</strong><br/>
-  Metal-accelerated native UI, zero Electron, zero WebView.
+  <strong>A lightweight, GPU-accelerated, native network traffic &amp; security monitor for macOS, Windows, and Linux</strong><br/>
+  Zero Electron, zero WebView.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/jeanlyn/netflow/releases"><img src="https://img.shields.io/github/v/release/jeanlyn/netflow?style=flat-square&color=0284c7" alt="Release" /></a>
-  <img src="https://img.shields.io/badge/platform-macOS%20(Apple%20Silicon%20%7C%20Intel)-06b6d4?style=flat-square" alt="macOS" />
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-06b6d4?style=flat-square" alt="Cross-Platform" />
   <img src="https://img.shields.io/badge/UI-EN%20%7C%20%E4%B8%AD%E6%96%87-7c3aed?style=flat-square" alt="Bilingual UI" />
 </p>
 
@@ -79,12 +79,13 @@
 
 ---
 
-## Download & Install (macOS)
+## Download & Install
 
 Download the latest release from [**GitHub Releases**](https://github.com/jeanlyn/netflow/releases):
 
-- **Apple Silicon (M1 / M2 / M3 / M4)**: `netflow-<version>-arm64.dmg` (or `NetFlow-v<version>-macos-arm64.app.zip`)
-- **Intel Mac (x86_64)**: `netflow-<version>-amd64.dmg` (or `NetFlow-v<version>-macos-amd64.app.zip`)
+- **macOS (Apple Silicon / Intel)**: `netflow-<version>-arm64.dmg` / `netflow-<version>-amd64.dmg` (or `NetFlow-v<version>-macos-*.app.zip`)
+- **Windows (x64 / ARM64)**: `netflow-setup-<version>-amd64.exe` / `netflow-setup-<version>-arm64.exe` (installer) or `NetFlow-v<version>-windows-*-portable.zip` (portable)
+- **Linux (amd64 / arm64)**: `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), or `netflow-<version>-linux-*.tar.gz` (includes `install.sh`)
 
 Verify downloads anytime against `SHA256SUMS.txt`.
 

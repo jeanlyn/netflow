@@ -5,6 +5,7 @@ name: Release
 # - Checks out private source repo via read-only Deploy Key (SOURCE_DEPLOY_KEY) with shallow clone.
 # - Suppresses verbose compiler/build logs to prevent leaking private file paths or internals in public Actions logs.
 # - Strips local paths & VCS metadata from Go binaries via GOFLAGS="-trimpath -buildvcs=false".
+# - Multi-platform native builds: macOS (arm64/amd64), Windows (amd64/arm64), Linux (amd64/arm64).
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +16,16 @@ on:
         description: "Private source branch, tag, or commit SHA (defaults to main)"
         required: false
         default: "main"
+      platforms:
+        description: "Target OSes to build"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - all
+          - macos
+          - windows
+          - linux
       prerelease:
         description: "Mark as pre-release"
         type: boolean
@@ -33,16 +44,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-publish:
-    runs-on: macos-15
-    permissions:
-      contents: write
-
-    env:
-      CGO_ENABLED: "0"
-      GOTOOLCHAIN: "auto"
-      GOFLAGS: "-trimpath -buildvcs=false"
-
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      source_ref: ${{ steps.ver.outputs.source_ref }}
+      matrix: ${{ steps.ver.outputs.matrix }}
     steps:
       - name: Validate Release Inputs
         id: ver
@@ -50,6 +58,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_REF: ${{ inputs.source_ref }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           TAG="${INPUT_TAG# }"
@@ -60,11 +69,45 @@ jobs:
           fi
           REF="${INPUT_REF:-main}"
           VER="${TAG#v}"
+          PLAT="${INPUT_PLATFORMS:-all}"
+
+          MATRIX_JSON="$(PLAT="$PLAT" python3 - <<'PY'
+          import json
+          import os
+
+          plat = os.environ["PLAT"]
+          items = [
+              {"id": "macos", "os": "macos-15", "mygo_platforms": "darwin/arm64,darwin/amd64"},
+              {"id": "windows", "os": "windows-latest", "mygo_platforms": "windows/amd64,windows/arm64"},
+              {"id": "linux", "os": "ubuntu-latest", "mygo_platforms": "linux/amd64,linux/arm64"},
+          ]
+          if plat != "all":
+              items = [x for x in items if x["id"] == plat]
+          if not items:
+              raise SystemExit(f"Unsupported platforms selection: {plat}")
+          print(json.dumps({"include": items}, separators=(",", ":")))
+          PY
+          )"
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "source_ref=${REF}" >> "$GITHUB_OUTPUT"
-          echo "Building release ${TAG} (version ${VER})"
+          echo "matrix=${MATRIX_JSON}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release ${TAG} (version ${VER}, platforms=${PLAT})"
 
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: "auto"
+      GOFLAGS: "-trimpath -buildvcs=false"
+
+    steps:
       - name: Checkout Public Distribution Repo
         uses: actions/checkout@v4
         with:
@@ -76,7 +119,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: jeanlyn/netflow-src
-          ref: ${{ steps.ver.outputs.source_ref }}
+          ref: ${{ needs.prepare.outputs.source_ref }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           path: src
           fetch-depth: 1
@@ -88,16 +131,23 @@ jobs:
           go-version-file: src/go.mod
           cache: false
 
-      - name: Prepare Release Metadata & Public Notes
+      - name: Prepare Release Metadata & Sync mygo.json
         shell: bash
         env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
-          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           GITHUB_REPO: ${{ github.repository }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
-          python3 - <<'PY'
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
+
+          "$PY" - <<'PY'
           import base64
           import json
           import os
@@ -109,7 +159,7 @@ jobs:
           priv = os.environ.get("MYGO_UPDATER_PRIVATE_KEY", "").strip()
           custom_notes = os.environ.get("CUSTOM_NOTES", "").strip()
 
-          # 1. Resolve public-safe release notes (never read private git history)
+          # Resolve public-safe release notes (never read private git history)
           notes_body = ""
           if custom_notes:
               notes_body = custom_notes
@@ -131,25 +181,7 @@ jobs:
           with open("src/build/release-notes.md", "w", encoding="utf-8") as nf:
               nf.write(f"## {ver}\n\n{notes_body}\n")
 
-          os.makedirs("release-meta", exist_ok=True)
-          release_body_path = os.path.abspath("release-meta/release-body.md")
-          with open(release_body_path, "w", encoding="utf-8") as bf:
-              bf.write(f"## NetFlow {tag}\n\n")
-              bf.write(notes_body + "\n\n")
-              bf.write(
-                  "### Downloads / 下载包\n"
-                  "- **macOS Apple Silicon (M1–M4)**: `netflow-*-arm64.dmg` / `NetFlow-*-macos-arm64.app.zip`\n"
-                  "- **macOS Intel (x86_64)**: `netflow-*-amd64.dmg` / `NetFlow-*-macos-amd64.app.zip`\n"
-                  "- Checksums: `SHA256SUMS.txt`\n\n"
-                  "### macOS Gatekeeper Note / 首次打开说明\n"
-                  "If macOS shows *\"Apple could not verify 'NetFlow' is free of malware\"*, "
-                  "drag `NetFlow.app` to `/Applications` and run:\n"
-                  "```bash\nxattr -cr /Applications/NetFlow.app\n```\n"
-                  "Or open **System Settings → Privacy & Security** (**系统设置 → 隐私与安全性**) "
-                  "and click **Open Anyway** (**仍要打开**).\n"
-              )
-
-          # 2. Sync mygo.json with release version, public repo, and updater public key
+          # Sync mygo.json with release version, public repo, and updater public key
           mygo_path = "src/mygo.json"
           with open(mygo_path, "r", encoding="utf-8") as f:
               cfg = json.load(f)
@@ -170,71 +202,224 @@ jobs:
               f.write("\n")
           PY
 
-      - name: Build Native macOS Packages (Apple Silicon + Intel)
+      - name: Build Native Packages (${{ matrix.id }})
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_OS: ${{ matrix.id }}
+          MYGO_PLATFORMS: ${{ matrix.mygo_platforms }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
+          BUILD_LOG="${RUNNER_TEMP}/mygo-build.log"
 
           (
             cd src
             if [ ! -f resources/icon.png ]; then
-              go run ./scripts/genicon >/tmp/build.log 2>&1 || {
+              go run ./scripts/genicon >"${BUILD_LOG}" 2>&1 || {
                 echo "::error::Icon generation failed (log suppressed to protect private source)."
                 exit 1
               }
             fi
             go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.15 build \
-              -platform darwin/arm64,darwin/amd64 \
-              -version "${RELEASE_VERSION}" . >/tmp/build.log 2>&1 || {
-                echo "::error::Build failed (compiler output suppressed to protect private source; please verify locally)."
+              -platform "${MYGO_PLATFORMS}" \
+              -version "${RELEASE_VERSION}" . >"${BUILD_LOG}" 2>&1 || {
+                echo "::error::Build failed for ${TARGET_OS} (compiler output suppressed to protect private source; please verify locally)."
                 exit 1
               }
           )
 
-          # Copy only final distributable artifacts (.dmg, .tar.gz, update manifests, delta patches)
-          while IFS= read -r -d '' f; do
-            cp "$f" "release-assets/$(basename "$f")"
-          done < <(find src/build -maxdepth 4 -type f \( \
-            -name '*.dmg' -o -name '*.tar.gz' -o \
-            -name 'update-*.json' -o -name '*.delta' \
-          \) ! -path '*.app/*' -print0)
+          if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
+            PY=python3
+          else
+            PY=python
+          fi
 
-          # Package each .app bundle as a clean macOS zip preserving resource forks & signatures
-          for arch in arm64 amd64; do
-            appdir="src/build/darwin-${arch}/NetFlow.app"
-            if [ -d "$appdir" ]; then
-              zipname="NetFlow-${RELEASE_TAG}-macos-${arch}.app.zip"
-              (cd "$(dirname "$appdir")" && ditto -c -k --sequesterRsrc --keepParent "$(basename "$appdir")" "${GITHUB_WORKSPACE}/release-assets/${zipname}")
-            fi
-          done
+          # Collect only final distributable artifacts for each OS
+          "$PY" - <<'PY'
+          import os
+          import shutil
+          import zipfile
 
-          # Generate SHA-256 checksums for all release assets
-          (
-            cd release-assets
-            shasum -a 256 * > SHA256SUMS.txt
-          )
+          target_os = os.environ["TARGET_OS"]
+          tag = os.environ["RELEASE_TAG"]
+          build_root = os.path.join("src", "build")
+          out_dir = "release-assets"
+          os.makedirs(out_dir, exist_ok=True)
 
-          echo "Built assets:"
+          allowed_suffixes = {
+              "macos": (".dmg", ".tar.gz", ".delta"),
+              "windows": (".exe", ".msi", ".zip", ".tar.gz", ".delta"),
+              "linux": (".deb", ".rpm", ".tar.gz", ".AppImage", ".delta"),
+          }[target_os]
+
+          for root, dirs, files in os.walk(build_root):
+              # Never descend into macOS .app bundles when collecting flat artifacts
+              dirs[:] = [d for d in dirs if not d.endswith(".app")]
+              for fn in files:
+                  full = os.path.join(root, fn)
+                  is_manifest = fn.startswith("update-") and fn.endswith(".json")
+                  # For Windows, only copy installer .exe (*setup*.exe), not raw NetFlow.exe (packaged into portable zip below)
+                  if target_os == "windows" and fn.endswith(".exe") and "setup" not in fn.lower():
+                      continue
+                  if is_manifest or fn.endswith(allowed_suffixes):
+                      shutil.copy2(full, os.path.join(out_dir, fn))
+
+          # Package standalone Windows portable zips (NetFlow.exe + adjacent resources)
+          if target_os == "windows":
+              for arch in ("amd64", "arm64"):
+                  win_dir = os.path.join(build_root, f"windows-{arch}")
+                  exe_path = os.path.join(win_dir, "NetFlow.exe")
+                  if os.path.isfile(exe_path):
+                      zip_path = os.path.join(out_dir, f"NetFlow-{tag}-windows-{arch}-portable.zip")
+                      with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                          for fn in sorted(os.listdir(win_dir)):
+                              full = os.path.join(win_dir, fn)
+                              if not os.path.isfile(full):
+                                  continue
+                              if fn.startswith(".") or fn.startswith("update-") or fn.endswith((".zip", ".tar.gz", ".delta", ".msi")):
+                                  continue
+                              if fn.endswith(".exe") and "setup" in fn.lower():
+                                  continue
+                              zf.write(full, arcname=os.path.join("NetFlow", fn))
+          PY
+
+          # Package macOS .app bundles with ditto to preserve resource forks & ad-hoc signatures
+          if [ "${TARGET_OS}" = "macos" ]; then
+            for arch in arm64 amd64; do
+              appdir="src/build/darwin-${arch}/NetFlow.app"
+              if [ -d "$appdir" ]; then
+                zipname="NetFlow-${RELEASE_TAG}-macos-${arch}.app.zip"
+                (cd "$(dirname "$appdir")" && ditto -c -k --sequesterRsrc --keepParent "$(basename "$appdir")" "${GITHUB_WORKSPACE}/release-assets/${zipname}")
+              fi
+            done
+          fi
+
+          echo "Built ${TARGET_OS} assets:"
           ls -1 release-assets/
 
       - name: Scrub Private Source & Build Logs
         if: always()
         shell: bash
         run: |
-          rm -rf src /tmp/build.log
+          rm -rf src "${RUNNER_TEMP}/mygo-build.log"
+
+      - name: Upload Platform Release Assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.id }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Public Distribution Repo
+        uses: actions/checkout@v4
+        with:
+          path: dist
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download All Platform Assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate Unified Checksums & Release Notes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          (
+            cd all-assets
+            sha256sum * > SHA256SUMS.txt
+          )
+
+          python3 - <<'PY'
+          import os
+          import re
+
+          ver = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          custom_notes = os.environ.get("CUSTOM_NOTES", "").strip()
+
+          notes_body = ""
+          if custom_notes:
+              notes_body = custom_notes
+          elif os.path.exists("dist/CHANGELOG.md"):
+              with open("dist/CHANGELOG.md", "r", encoding="utf-8") as cf:
+                  cl_text = cf.read()
+              m = re.search(
+                  rf"^##\s+\[?v?{re.escape(ver)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  cl_text,
+                  re.MULTILINE | re.DOTALL,
+              )
+              if m:
+                  notes_body = m.group(1).strip()
+
+          if not notes_body:
+              notes_body = f"- NetFlow {tag} release."
+
+          assets = sorted(os.listdir("all-assets"))
+          has_macos = any("macos" in a or a.endswith(".dmg") for a in assets)
+          has_windows = any("windows" in a or "setup" in a or a.endswith(".exe") for a in assets)
+          has_linux = any("linux" in a or a.endswith((".deb", ".rpm", ".AppImage")) for a in assets)
+
+          lines = [f"## NetFlow {tag}", "", notes_body, "", "### Downloads / 下载包"]
+          if has_macos:
+              lines.append("- **macOS Apple Silicon (M1–M4)**: `netflow-*-arm64.dmg` / `NetFlow-*-macos-arm64.app.zip`")
+              lines.append("- **macOS Intel (x86_64)**: `netflow-*-amd64.dmg` / `NetFlow-*-macos-amd64.app.zip`")
+          if has_windows:
+              lines.append("- **Windows (x64 / ARM64)**: `netflow-setup-*-amd64.exe` / `netflow-setup-*-arm64.exe` (installer) or `NetFlow-*-windows-*-portable.zip` (portable)")
+          if has_linux:
+              lines.append("- **Linux (amd64 / arm64)**: `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), or `netflow-*-linux-*.tar.gz` (includes `install.sh`)")
+          lines.append("- **Checksums**: `SHA256SUMS.txt`")
+
+          if has_macos:
+              lines.extend([
+                  "",
+                  "### macOS Gatekeeper Note / macOS 首次打开说明",
+                  "If macOS shows *\"Apple could not verify 'NetFlow' is free of malware\"*, drag `NetFlow.app` to `/Applications` and run:",
+                  "```bash",
+                  "xattr -cr /Applications/NetFlow.app",
+                  "```",
+                  "Or open **System Settings → Privacy & Security** (**系统设置 → 隐私与安全性**) and click **Open Anyway** (**仍要打开**).",
+              ])
+
+          if has_windows:
+              lines.extend([
+                  "",
+                  "### Windows SmartScreen Note / Windows 首次打开说明",
+                  "If Windows SmartScreen prompts for an unrecognized app, click **More info** (**更多信息**) → **Run anyway** (**仍要运行**).",
+              ])
+
+          os.makedirs("release-meta", exist_ok=True)
+          with open("release-meta/release-body.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+          echo "Final release assets:"
+          ls -1 all-assets/
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: main
-          name: NetFlow ${{ steps.ver.outputs.tag }}
+          name: NetFlow ${{ needs.prepare.outputs.tag }}
           prerelease: ${{ inputs.prerelease }}
           body_path: release-meta/release-body.md
-          files: release-assets/*
+          files: all-assets/*
