@@ -2,6 +2,20 @@
 
 All notable changes to **NetFlow** will be documented in this file.
 
+## [1.3.0] - 2026-12-26
+
+### Added
+- **Full Native Windows Support (x64 & ARM64)**:
+  - Pure-Go Win32 IP Helper API telemetry (`GetExtendedTcpTable`, `GetExtendedUdpTable`, `GetIfTable2`, `GetBestInterface`, TCP EStats + non-admin I/O attribution).
+  - Reversible process freeze/unfreeze via `NtSuspendProcess` / `NtResumeProcess`, Windows Defender Firewall IP blocking (`netsh advfirewall`) with single UAC elevation, and Clash / Mihomo proxy controller sync.
+  - Native Windows title bar, tray icon, top-anchored floating flyout, Explorer file reveal, and Windows system alert sounds.
+  - Native NSIS installer (`netflow-setup-1.3.0-*.exe`) and portable `.zip` packages.
+- **Full Native Linux Support (amd64 & arm64)**:
+  - Zero-fork `/proc` process forensics and `/proc/net/*` + `ss -tinp` live traffic telemetry.
+  - `nftables` / `iptables` + `ss -K` firewall IP blocking, `pkexec` & passwordless Domain Shield helper support, and zero-root `inotify` Tier-2 Privacy Guard.
+  - Native `.deb` (Debian/Ubuntu), `.rpm` (Fedora/RHEL), and `.tar.gz` (with `install.sh`) distribution packages.
+- **Cross-Platform UI & System Polish**: Unified cross-platform clipboard, file reveal (Finder / Explorer / `xdg-open`), platform-native alert sounds, and localized platform labels across EN / 中文.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added
