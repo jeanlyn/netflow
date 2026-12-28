@@ -2,6 +2,30 @@
 
 All notable changes to **NetFlow** will be documented in this file.
 
+## [1.4.0] - 2026-12-28
+
+### Added
+- **Active Threat Defense & IP-to-Domain Resolution**:
+  - Passive IP-to-domain attribution (Clash/Mihomo proxy, TLS SNI/certificate inspection, DNS cache & PTR fallback) with configurable resolution sources and domain-first display across App Inspector and Live Connections.
+  - Real-time behavioral threat engine: 60-second secret-read + public-outbound exfiltration correlation, LOLBins & credential-phishing command detection, white-site exfil sink alerts, C2 periodic beaconing detection, self-signed/anomalous TLS certificate checks, and persistence tamper monitoring (`LaunchAgents`, shell profiles, `authorized_keys`, `/etc/hosts`).
+- **3-Tier Privacy Alert Severity & Non-Intrusive Popup Gating**:
+  - Classifies secret-access events into **High** (Always-On-Top popup + sound), **Warning**, and **Info** (quietly recorded in Privacy & Secrets while keeping 60-second outbound exfiltration correlation armed).
+  - High-severity popups are reserved for correlated exfiltration, active outbound traffic, explicit harvesting commands, suspicious paths (`/tmp`, `Downloads`), generic script/downloader runtimes, high-value credential stores (Keychain, browser secrets, wallets, custom paths), and unverified binaries reading SSH private keys.
+- **Per-App Surgical Path Trust & Unified Trust Center**:
+  - One-click **Trust Path** and **Trust Folder** directly from Privacy Alert popups and the Privacy feed, bound strictly to the specific app identity with anti-spoofing path validation.
+  - Unified **Trust & Whitelist Center** in Settings to inspect and manage trusted apps, per-app IP/CIDR rules, and per-app sensitive path rules in one place.
+- **Double-Click Menu Bar / Tray to Open Main Dashboard**:
+  - Single-click continues to toggle the quick flyout panel; double-clicking the menu bar / system tray icon opens and focuses (or restores from minimized) the main dashboard cleanly with zero flyout flicker.
+
+### Changed
+- **Flat Columnar Alert Feeds & Live vs. Exited Process Visual Grammar**:
+  - Distilled Security and Privacy alert lists into calm, scannable 4-column hairline tables with consistent progressive-disclosure `Control ▾` drawers.
+  - Unified live (solid status dot, active controls) vs. exited (hollow muted ring, `Exited` tag, graceful dismiss/auto-kill) process states across Security, Privacy, and App Inspector views.
+
+### Fixed
+- **Short-Lived Built-In CLI Privacy False Positives**: Prevented millisecond short-lived legitimate CLIs (`kubectl`, `ssh`, `git`, `aws`, `docker`, `gh`, `gpg`, `npm`, `gcloud`) that exit before `fs_usage` PID resolution from triggering false-positive unexpected-accessor popups, while keeping spoofed `/tmp/*` binaries strictly blocked.
+- **Privileged Process Liveness Checks**: Treated `EPERM` / `ACCESS_DENIED` as alive when checking root and privileged helper processes so active system processes are never mislabeled as exited.
+
 ## [1.3.0] - 2026-12-26
 
 ### Added
